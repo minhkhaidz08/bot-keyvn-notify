@@ -1,8 +1,10 @@
 import os
 import time
 import requests
+import threading
 from datetime import datetime, timezone
 from dotenv import load_dotenv
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # Load config từ biến môi trường (hoặc file .env nếu chạy local)
 load_dotenv()
@@ -22,6 +24,19 @@ HEADERS = {
     'Authorization': f'Bearer {SUPABASE_KEY}',
     'Content-Type': 'application/json'
 }
+
+class DummyHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-type', 'text/plain')
+        self.end_headers()
+        self.wfile.write(b"Bot Telegram dang hoat dong binh thuong!")
+
+def run_dummy_server():
+    port = int(os.environ.get('PORT', 8080))
+    server = HTTPServer(('0.0.0.0', port), DummyHandler)
+    print(f"🌐 Đã bật Web Server giả lập trên port {port} để Render không báo lỗi.")
+    server.serve_forever()
 
 def send_telegram_message(text):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -54,8 +69,49 @@ def get_new_custom_orders(last_check):
 def format_money(amount):
     return "{:,.0f}".format(amount).replace(',', '.') + 'đ'
 
+def check_supabase():
+    try:
+        url = f"{SUPABASE_URL}/rest/v1/orders?limit=1"
+        res = requests.get(url, headers=HEADERS, timeout=5)
+        if res.ok: return "🟢 Hoạt động tốt"
+        return f"🔴 Lỗi HTTP {res.status_code}"
+    except:
+        return "🔴 Mất kết nối mạng"
+
+last_update_id = 0
+def handle_telegram_updates():
+    global last_update_id
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates?offset={last_update_id}&timeout=5"
+    try:
+        res = requests.get(url, timeout=10)
+        data = res.json()
+        if data.get('ok'):
+            for update in data.get('result', []):
+                last_update_id = update['update_id'] + 1
+                msg = update.get('message', {})
+                text = msg.get('text', '').strip().lower()
+                chat_id = msg.get('chat', {}).get('id')
+                
+                # Chỉ phản hồi nếu đúng là chủ bot (admin) nhắn
+                if str(chat_id) == str(TELEGRAM_CHAT_ID) and text in ['ping', '/ping']:
+                    db_status = check_supabase()
+                    reply = (
+                        f"🏓 <b>PONG!</b>\n"
+                        f"━━━━━━━━━━━━━━━━━━\n"
+                        f"📡 <b>Database:</b> {db_status}\n"
+                        f"⚡ <b>Trạng thái Bot:</b> 🟢 Đang cắm chốt 24/24\n"
+                        f"⏱ <b>Thời gian:</b> {datetime.now().strftime('%H:%M:%S %d/%m/%Y')}\n"
+                        f"━━━━━━━━━━━━━━━━━━"
+                    )
+                    send_telegram_message(reply)
+    except Exception as e:
+        print(f"Lỗi khi lấy tin nhắn từ Telegram: {e}")
+
 def main():
-    print(f"🚀 Bot thông báo Telegram đang chạy... (Quét mỗi 10 giây)")
+    # Chạy Web Server giả lập ở một luồng (thread) chạy ngầm để qua mặt Render
+    threading.Thread(target=run_dummy_server, daemon=True).start()
+
+    print(f"🚀 Bot thông báo Telegram đang chạy... (Quét mỗi 5 giây)")
     print("Vui lòng giữ cửa sổ này để bot liên tục kiểm tra đơn hàng mới.\n")
     
     # Lấy thời điểm hiện tại (UTC)
@@ -63,6 +119,9 @@ def main():
     
     while True:
         try:
+            # Lắng nghe tin nhắn từ Telegram (để xử lý lệnh /ping)
+            handle_telegram_updates()
+
             # Lấy đơn hàng mới
             orders = get_new_orders(last_check)
             custom_orders = get_new_custom_orders(last_check)
@@ -124,7 +183,7 @@ def main():
         except Exception as e:
             print(f"Lỗi khi quét: {e}")
             
-        time.sleep(10)
+        time.sleep(5)
 
 if __name__ == '__main__':
     main()
